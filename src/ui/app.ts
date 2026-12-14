@@ -1,0 +1,383 @@
+import { biomeIndex, getBiome } from '../game/biomes';
+import { CAMP_U, RARITIES, SLOT_LABEL, SLOTS, TOAST_GAP_MAX_MIN, TOAST_GAP_MEAN_MIN, TOAST_GAP_MIN_MIN, TOAST_SECONDS } from '../game/constants';
+import {
+  advance, applyHaul, digSpeed, equipFromPack, hoursToCamp, marginU, packCount, partyPower, pendingUpgrades,
+  powerGain, previewHaul, type GameState,
+} from '../game/engine';
+import { fmt, fmtDepth, fmtHours, fmtPct } from '../game/format';
+import { itemPower, type Item } from '../game/items';
+import { exportCode, importCode } from '../game/save';
+import { campfire, ICON, marcus, octave, RARITY_COLOR, slotIcon, turbo, type TurboMood } from './art';
+import { Scene } from './scene';
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+
+const BARKS_DIG = [
+  ['octave', 'smells like treasure down here'], ['marcus', 'mind the tail, Turbo'], ['octave', 'left a bit… no, other left'],
+  ['marcus', 'is that a pebble or a snack?'], ['octave', 'deeper!'], ['marcus', 'I could nap on this rock'],
+  ['octave', 'I hear something shiny'], ['marcus', 'dirt in my whiskers again'],
+] as const;
+const BARKS_FIND = ['ooh, shiny!', 'look at that!', 'into the pack!', 'that one glows!'];
+const BARKS_CAMP = ['zzz…', 'warm fire, good fire', 'training! sort of'];
+
+function esc(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+}
+
+function rarityVars(r: Item['rarity']): string {
+  const c = RARITY_COLOR[r];
+  return `--rc:${c.accent};--rbg:${c.bg};--rl:${c.label}`;
+}
+
+interface ActiveToast { item: Item; old: Item; until: number }
+
+export class App {
+  private scene: Scene;
+  private toast: ActiveToast | null = null;
+  private nextToastAt: number;
+  private offered = new Set<number>();
+  private nextBarkAt = performance.now() + 20000;
+  private barkHideAt = 0;
+  private moodUntil = 0;
+  private mood: TurboMood = 'dig';
+  private bannerHideAt = 0;
+  private lastHud = 0;
+  private sheet: 'pack' | 'gear' | 'den' | null = null;
+  private debug = new URLSearchParams(location.search).has('debug');
+
+  constructor(private s: GameState, private onSave: () => void) {
+    this.scene = new Scene($('scene') as HTMLCanvasElement, getBiome(biomeIndex(s.depth)));
+    this.nextToastAt = Date.now() + 15000;
+    s.pack.offered.forEach((id) => this.offered.add(id));
+    $('octave').innerHTML = octave();
+    $('marcus').innerHTML = marcus();
+    $('fire').innerHTML = campfire();
+    $('pack-icon').innerHTML = ICON.pack;
+    $('gear-icon').innerHTML = ICON.gear;
+    $('den-icon').innerHTML = ICON.den;
+    this.setMood('dig', true);
+    $('btn-pack').onclick = () => this.openPack();
+    $('btn-gear').onclick = () => this.openGear();
+    $('btn-den').onclick = () => this.openDen();
+    this.renderHud(true);
+  }
+
+  /** Called every animation frame while the app is visible. */
+  frame(nowMs: number, dtSec: number): void {
+    const s = this.s;
+    const hours = Math.max(0, nowMs - s.lastTickMs) / 3.6e6;
+    s.lastTickMs = nowMs;
+    const live = hours < 5 / 3600; // under 5s: live play; more: we were away (catch-up, no fanfare)
+    const ev = advance(s, hours, Math.random);
+
+    if (live) {
+      for (const f of ev.finds) {
+        this.scene.burst(f.rarity);
+        if (f.rarity >= 3) this.setMood('wow');
+        if (f.rarity >= 2 && Math.random() < 0.5) this.bark(Math.random() < 0.5 ? 'octave' : 'marcus', BARKS_FIND[Math.floor(Math.random() * BARKS_FIND.length)]);
+      }
+      if (ev.biomesEntered.length) this.showBanner(ev.biomesEntered[ev.biomesEntered.length - 1]);
+    }
+    this.scene.setBiome(getBiome(biomeIndex(s.depth)));
+    this.scene.digging = !s.camped;
+    this.scene.pace = marginU(s);
+    this.scene.frame(dtSec);
+
+    this.updateToast(nowMs);
+    this.updateBarks();
+    if (this.moodUntil && performance.now() > this.moodUntil) {
+      this.moodUntil = 0;
+    }
+    this.setMood(s.camped ? 'sleep' : this.moodUntil ? this.mood : 'dig');
+    if (this.bannerHideAt && performance.now() > this.bannerHideAt) {
+      $('banner').hidden = true;
+      this.bannerHideAt = 0;
+    }
+    if (performance.now() - this.lastHud > 250) this.renderHud();
+  }
+
+  /** The app is going to the background: any open toast quietly stays in the pack. */
+  pause(): void {
+    if (this.toast) this.dismissToast();
+  }
+
+  // ---- HUD ----------------------------------------------------------------
+
+  private renderHud(_force = false): void {
+    this.lastHud = performance.now();
+    const s = this.s;
+    const b = getBiome(biomeIndex(s.depth));
+    $('depth').textContent = fmtDepth(s.depth);
+    $('biome').textContent = `Biome ${b.index} · ${b.name}`;
+    $('power').textContent = fmt(partyPower(s));
+    const u = marginU(s);
+    const pct = Math.round(Math.min(1, u) * 100);
+    const fill = $('margin-fill');
+    fill.style.width = `${pct}%`;
+    fill.classList.toggle('low', u < 0.25);
+    $('margin-pct').textContent = `${pct}%`;
+    $('margin-bar').setAttribute('aria-valuenow', String(pct));
+    let status: string;
+    if (s.camped) status = `At camp · training ${fmtHours(s.pack.trainedH)} · open the pack to set out`;
+    else if (u <= CAMP_U * 1.2) status = 'Nearly at the wall…';
+    else status = `Digging · ${digSpeed(s) < 10 ? digSpeed(s).toFixed(1) : Math.round(digSpeed(s))} depth/h · camp in ~${fmtHours(hoursToCamp(s))}`;
+    $('status').textContent = status;
+    const n = packCount(s);
+    $('pack-count').textContent = n > 999 ? fmt(n) : String(n);
+    $('btn-pack').classList.toggle('full', n > 0 && (s.camped || pendingUpgrades(s).length > 0));
+    $('turbo').parentElement!.classList.toggle('camped', s.camped);
+    $('fire').hidden = !s.camped;
+  }
+
+  private setMood(m: TurboMood, force = false): void {
+    if (m === 'wow' || m === 'happy') this.moodUntil = performance.now() + 2500;
+    if (!force && m === this.mood && $('turbo').dataset.mood === m) return;
+    this.mood = m;
+    const el = $('turbo');
+    el.dataset.mood = m;
+    el.innerHTML = turbo(m, RARITY_COLOR[this.s.equipped.drill.rarity].accent);
+    el.classList.toggle('digging', m !== 'sleep');
+  }
+
+  private showBanner(k: number): void {
+    const b = getBiome(k);
+    const el = $('banner');
+    el.innerHTML = `<small>NEW BIOME ${k}</small><b>${esc(b.name)}</b>`;
+    el.hidden = false;
+    this.bannerHideAt = performance.now() + 4500;
+  }
+
+  private bark(who: 'octave' | 'marcus' | 'turbo', text: string): void {
+    const el = $('bark');
+    const sprite = $(who);
+    const stage = sprite.parentElement!.getBoundingClientRect();
+    const r = sprite.getBoundingClientRect();
+    el.textContent = text;
+    el.style.left = `${Math.min(stage.width - 90, Math.max(90, r.left - stage.left + r.width / 2))}px`;
+    el.style.top = `${r.top - stage.top - 34}px`;
+    el.hidden = false;
+    this.barkHideAt = performance.now() + 2800;
+  }
+
+  private updateBarks(): void {
+    const now = performance.now();
+    if (this.barkHideAt && now > this.barkHideAt) {
+      $('bark').hidden = true;
+      this.barkHideAt = 0;
+    }
+    if (now > this.nextBarkAt && !this.toast) {
+      this.nextBarkAt = now + 45000 + Math.random() * 75000;
+      if (this.s.camped) this.bark(Math.random() < 0.5 ? 'octave' : 'marcus', BARKS_CAMP[Math.floor(Math.random() * BARKS_CAMP.length)]);
+      else {
+        const [who, line] = BARKS_DIG[Math.floor(Math.random() * BARKS_DIG.length)];
+        this.bark(who, line);
+      }
+    }
+  }
+
+  // ---- Toasts: "Found this. Equip?" -----------------------------------------
+
+  private toastGapMs(): number {
+    const g = -Math.log(1 - Math.random()) * TOAST_GAP_MEAN_MIN;
+    return Math.min(TOAST_GAP_MAX_MIN, Math.max(TOAST_GAP_MIN_MIN, g)) * 60000;
+  }
+
+  private updateToast(nowMs: number): void {
+    if (this.toast) {
+      if (nowMs > this.toast.until) this.dismissToast();
+      return;
+    }
+    if (this.sheet || this.s.camped || nowMs < this.nextToastAt) return;
+    const up = pendingUpgrades(this.s).find((u) => !this.offered.has(u.item.id));
+    if (!up) return;
+    this.offered.add(up.item.id);
+    this.s.pack.offered.push(up.item.id);
+    this.toast = { item: up.item, old: up.old, until: nowMs + TOAST_SECONDS * 1000 };
+    this.renderToast();
+  }
+
+  private renderToast(): void {
+    const t = this.toast!;
+    const c = RARITY_COLOR[t.item.rarity];
+    const left = Math.max(0, (t.until - Date.now()) / 1000);
+    const el = $('toast');
+    el.innerHTML = `
+      <div class="toast-card" style="${rarityVars(t.item.rarity)}">
+        <div class="toast-head">
+          <div class="tile">${slotIcon(t.item.slot, c.ink, 30)}</div>
+          <div class="row-main">
+            <span class="kicker">${RARITIES[t.item.rarity].toUpperCase()} · FOUND THIS</span>
+            <span class="toast-name">${esc(t.item.name)}</span>
+          </div>
+        </div>
+        <div class="compare"><span>${SLOT_LABEL[t.item.slot]}</span><span>${fmt(itemPower(t.old))}</span><span>→</span><b>${fmt(itemPower(t.item))}</b><span class="gain">${fmtPct(powerGain(t.item, t.old))}</span></div>
+        <div class="actions">
+          <button class="btn wide" id="toast-pack">Pack it</button>
+          <button class="btn primary wide" id="toast-equip" style="flex:2">Equip</button>
+        </div>
+        <div class="timer"><div style="animation-duration:${left}s"></div></div>
+      </div>`;
+    el.hidden = false;
+    $('toast-equip').onclick = () => this.equipToast();
+    $('toast-pack').onclick = () => this.dismissToast();
+  }
+
+  private equipToast(): void {
+    if (!this.toast) return;
+    equipFromPack(this.s, this.toast.item);
+    this.closeToast();
+    this.setMood('happy');
+    this.renderHud(true);
+    this.onSave();
+  }
+
+  private dismissToast(): void {
+    this.closeToast();
+  }
+
+  private closeToast(): void {
+    this.toast = null;
+    $('toast').hidden = true;
+    this.nextToastAt = Date.now() + this.toastGapMs();
+  }
+
+  // ---- Sheets -------------------------------------------------------------
+
+  private openSheet(kind: 'pack' | 'gear' | 'den', html: string): void {
+    if (this.toast) this.dismissToast();
+    this.sheet = kind;
+    const el = $('sheet');
+    el.innerHTML = html;
+    el.hidden = false;
+    el.querySelectorAll<HTMLElement>('[data-close]').forEach((b) => (b.onclick = () => this.closeSheet()));
+  }
+
+  private closeSheet(): void {
+    this.sheet = null;
+    $('sheet').hidden = true;
+    this.renderHud(true);
+  }
+
+  private head(title: string, sub: string): string {
+    return `<div class="sheet-head"><div><h2>${title}</h2><div class="sheet-sub">${sub}</div></div>
+      <button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div>`;
+  }
+
+  private openPack(): void {
+    const s = this.s;
+    const h = previewHaul(s);
+    if (h.finds === 0) {
+      this.openSheet('pack', `${this.head('The pack', 'Empty for now')}
+        <div class="sheet-body"><div class="card"><span>The party just set out. Finds collect here while they dig.</span>
+        <span class="dim">Open it after a while (or tomorrow) to see the haul.</span></div></div>
+        <div class="sheet-foot"><button class="btn primary" data-close>Back to digging</button></div>`);
+      return;
+    }
+    let i = 0;
+    const delay = () => `style="animation-delay:${(i++ * 0.12).toFixed(2)}s"`;
+    const ups = h.upgrades.map((u) => {
+      const c = RARITY_COLOR[u.item.rarity];
+      return `<div class="row anim-in" ${delay().replace('style="', `style="${rarityVars(u.item.rarity)};`)}>
+        <div class="tile">${slotIcon(u.item.slot, c.ink)}</div>
+        <div class="row-main"><span class="row-title">${esc(u.item.name)}</span><span class="row-sub">${RARITIES[u.item.rarity]} · ${SLOT_LABEL[u.item.slot]}</span></div>
+        <span class="gain">${fmtPct(u.gain)}</span></div>`;
+    }).join('');
+    const rares = h.notable.slice(0, 12).map((it) => {
+      const c = RARITY_COLOR[it.rarity];
+      return `<div class="find anim-in" ${delay().replace('style="', `style="${rarityVars(it.rarity)};`)}>${slotIcon(it.slot, c.ink, 26)}<span>${esc(it.name)}</span></div>`;
+    }).join('');
+    const biomes = h.biomes.length ? `<span>New biome${h.biomes.length > 1 ? 's' : ''}: ${h.biomes.map((k) => esc(getBiome(k).name)).join(', ')}</span>` : '';
+    const training = h.trainedH > 0.01 ? `<span class="dim">Training while camped: ${fmtHours(h.trainedH)}</span>` : '';
+    const sub = `${fmtHours(h.hours)} since you last opened it · depth ${fmtDepth(h.depthFrom)} → ${fmtDepth(h.depthTo)} · ${h.finds.toLocaleString('en-US')} finds`;
+    this.openSheet('pack', `${this.head('The haul', sub)}
+      <div class="sheet-body">
+        ${h.upgrades.length ? `<span class="section" style="color:var(--good)">UPGRADES · ${h.upgrades.length}</span>${ups}` : ''}
+        ${h.notable.length ? `<span class="section" style="color:${RARITY_COLOR[3].label}">RARE FINDS · ${h.notable.length}</span><div class="grid3">${rares}</div>` : ''}
+        <span class="section" style="color:var(--muted)">EVERYTHING ELSE</span>
+        <div class="card anim-in" ${delay()}>
+          <span>${h.salvaged.toLocaleString('en-US')} finds salvaged → <b>Scrap ${fmt(h.scrap)}</b></span>
+          ${biomes}${training}
+        </div>
+      </div>
+      <div class="sheet-foot"><button class="btn primary" id="equip-all">${h.upgrades.length ? `Equip ${h.upgrades.length} upgrade${h.upgrades.length > 1 ? 's' : ''}` : 'Back to digging'}</button></div>`);
+    $('equip-all').onclick = () => {
+      applyHaul(s, h, Date.now());
+      this.offered.clear();
+      this.nextToastAt = Date.now() + this.toastGapMs();
+      this.onSave();
+      this.closeSheet();
+      this.setMood(h.upgrades.length ? 'happy' : 'dig', true);
+    };
+  }
+
+  private openGear(): void {
+    const s = this.s;
+    const rows = SLOTS.map((slot) => {
+      const it = s.equipped[slot];
+      const c = RARITY_COLOR[it.rarity];
+      return `<div class="row" style="${rarityVars(it.rarity)}"><div class="tile">${slotIcon(slot, c.ink)}</div>
+        <div class="row-main"><span class="row-title">${esc(it.name)}</span>
+        <span class="row-sub">${RARITIES[it.rarity]} · ${SLOT_LABEL[slot]} · found at depth ${fmtDepth(it.foundDepth)}</span></div>
+        <b>${fmt(itemPower(it))}</b></div>`;
+    }).join('');
+    this.openSheet('gear', `${this.head('Turbo’s gear', `Party power ${fmt(partyPower(s))}`)}
+      <div class="sheet-body">${rows}
+        <div class="card"><span class="dim">Gear equips itself when you open the pack, or when you tap Equip on a find. Older gear falls behind as the party digs deeper, so the margin shrinks.</span></div>
+      </div>`);
+  }
+
+  private openDen(): void {
+    const s = this.s;
+    const debug = this.debug ? `<span class="section" style="color:var(--muted)">DEBUG: SKIP TIME (as if the app was closed)</span>
+      <div class="btn-row">${[1, 8, 20, 72].map((h) => `<button class="btn" data-skip="${h}">+${h}h</button>`).join('')}</div>` : '';
+    this.openSheet('den', `${this.head('The den', `${fmtDepth(s.depth)} deep · ${s.totalFinds.toLocaleString('en-US')} finds so far`)}
+      <div class="sheet-body">
+        <span class="section" style="color:var(--muted)">PARTY</span>
+        <div class="party">
+          <div class="member"><div class="pic">${turbo('happy')}</div><b>Turbo</b><span>Hero. Leads the dig.</span></div>
+          <div class="member"><div class="pic">${octave()}</div><b>Octave</b><span>Scout: +15% finds</span></div>
+          <div class="member"><div class="pic">${marcus()}</div><b>Marcus</b><span>Lucky: ×1.2 Rare+</span></div>
+        </div>
+        <span class="section" style="color:var(--muted)">JOURNAL</span>
+        <div class="card">
+          <span>Scrap: <b>${fmt(Number(s.scrap) || 0)}</b> <span class="dim">(Bramble will want this, later)</span></span>
+          <span>Training: <b>${fmtHours(s.trainedH)}</b></span>
+        </div>
+        <span class="section" style="color:var(--muted)">SETTINGS</span>
+        <div class="card toggle"><label for="keep-awake">Keep the screen on while watching</label><input type="checkbox" id="keep-awake" ${s.settings.keepAwake ? 'checked' : ''}></div>
+        <div class="card"><span>Backup</span>
+          <div class="btn-row"><button class="btn" id="export">Copy save code</button><button class="btn" id="import">Load save code</button></div>
+          <textarea id="code" placeholder="Paste a save code here to load it" aria-label="Save code"></textarea>
+        </div>
+        ${debug}
+        <div class="card"><span class="dim">Fonts: Fredoka, Nunito (SIL OFL). Numbers: break_infinity.js (MIT). Art: Turbo, Octave and Marcus are yours.</span></div>
+      </div>`);
+    $<HTMLInputElement>('keep-awake').onchange = (e) => {
+      s.settings.keepAwake = (e.target as HTMLInputElement).checked;
+      this.onSave();
+      document.dispatchEvent(new Event('burrow:wakelock'));
+    };
+    $('export').onclick = async () => {
+      const code = exportCode(s);
+      $<HTMLTextAreaElement>('code').value = code;
+      try { await navigator.clipboard.writeText(code); $('export').textContent = 'Copied!'; } catch { $('export').textContent = 'Select & copy below'; }
+    };
+    $('import').onclick = () => {
+      try {
+        const next = importCode($<HTMLTextAreaElement>('code').value, Date.now());
+        Object.assign(s, next);
+        s.lastTickMs = Date.now();
+        this.onSave();
+        location.reload();
+      } catch {
+        $('import').textContent = 'That code didn’t work';
+      }
+    };
+    document.querySelectorAll<HTMLElement>('[data-skip]').forEach((b) => (b.onclick = () => {
+      s.lastTickMs -= Number(b.dataset.skip) * 3.6e6;
+      this.nextToastAt = 0; // debug: offer a toast straight away
+      this.closeSheet();
+    }));
+  }
+}
+
