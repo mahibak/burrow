@@ -21,7 +21,12 @@ function parse(raw: string, nowMs: number): GameState {
   if (s.v !== 1 || !s.equipped || !s.pack) throw new Error('Unknown save format');
   const fresh = newGame(nowMs);
   // Fill fields added after the save was written.
-  return { ...fresh, ...s, settings: { ...fresh.settings, ...s.settings }, pack: { ...fresh.pack, ...s.pack } };
+  return {
+    ...fresh, ...s,
+    settings: { ...fresh.settings, ...s.settings },
+    pack: { ...fresh.pack, ...s.pack },
+    workshop: { ...fresh.workshop, ...s.workshop, levels: { ...fresh.workshop.levels, ...s.workshop?.levels } },
+  };
 }
 
 /** Save code for backup: base64 of the JSON. */

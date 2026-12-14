@@ -74,6 +74,12 @@ button:focus-visible { outline: 3px solid var(--amber-hi); outline-offset: 2px; 
 .turbo.digging .drill { animation: drill 0.18s linear infinite; }
 .octave .sprite-svg { animation: bob 2.6s ease-in-out infinite; }
 .marcus .sprite-svg { animation: bob 3.1s ease-in-out infinite 0.4s; }
+.bramble { width: 46px; height: 54px; left: min(calc(50% + 136px), calc(100% - 50px)); top: calc(66% - 18px); filter: brightness(0.9); }
+.bramble .sprite-svg { animation: tap 1.4s ease-in-out infinite; transform-origin: 50% 90%; }
+@keyframes tap { 0%, 60%, 100% { transform: rotate(0); } 70% { transform: rotate(-4deg); } 80% { transform: rotate(2deg); } }
+.lvl { font-family: var(--head); font-size: 12px; font-weight: 700; color: var(--good); margin-left: 4px; }
+.progress { height: 8px; border-radius: 4px; background: rgba(255,255,255,0.08); overflow: hidden; }
+.progress > div { height: 100%; background: var(--good); border-radius: 4px; }
 .camped .sprite-svg { animation-duration: 5s !important; }
 .flame { animation: flicker 0.5s ease-in-out infinite alternate; transform-origin: 50% 100%; }
 @keyframes dig { 0%, 100% { transform: translateY(0) rotate(0); } 50% { transform: translateY(4px) rotate(2deg); } }

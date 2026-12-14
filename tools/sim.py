@@ -32,7 +32,7 @@ def biome(d):
 def full_margin(d, trained_h, is_open, since_unpack_h, prefers_open):
     k = biome(d)
     codex = 2.5 * math.sqrt(max(0, k - 1))            # a page completes ~1 biome after entering
-    reinforce = 0.6 * math.sqrt(d / 8)                # average slot level ~ d/8
+    reinforce = 0.6 * math.sqrt(d / 8) if k >= 3 else 0.0  # Bramble joins at biome 3; level ~ d/8
     cog = 1.5 if k >= 8 else 1.0
     training_mult = 2.0 if k >= 3 else 1.0            # Drill Sergeant (tier 3), assumed picked
     training = 5 * math.log10(1 + trained_h * cog * training_mult / 24)

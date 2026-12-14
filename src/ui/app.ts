@@ -1,14 +1,14 @@
 import Decimal from 'break_infinity.js';
 import { biomeIndex, getBiome } from '../game/biomes';
-import { CAMP_U, RARITIES, SLOT_LABEL, SLOTS, TOAST_GAP_MAX_MIN, TOAST_GAP_MEAN_MIN, TOAST_GAP_MIN_MIN, TOAST_SECONDS } from '../game/constants';
+import { BRAMBLE_BIOME, CAMP_U, COMMISSION_COST, COMMISSION_HOURS, RARITIES, SLOT_LABEL, SLOTS, TOAST_GAP_MAX_MIN, TOAST_GAP_MEAN_MIN, TOAST_GAP_MIN_MIN, TOAST_SECONDS } from '../game/constants';
 import {
-  advance, applyHaul, digSpeed, equipFromPack, hoursToCamp, marginU, packCount, partyPower, pendingUpgrades,
-  powerGain, previewHaul, type GameState,
+  advance, applyHaul, brambleJoined, digSpeed, equipFromPack, hoursToCamp, marginU, packCount, partyPower,
+  pendingUpgrades, powerGain, previewHaul, reinforceCost, reinforceMargin, type GameState, type WorkshopReport,
 } from '../game/engine';
 import { fmt, fmtDepth, fmtHours, fmtPct } from '../game/format';
 import { itemPower, type Item } from '../game/items';
 import { exportCode, importCode } from '../game/save';
-import { campfire, ICON, marcus, octave, RARITY_COLOR, slotIcon, turbo, type TurboMood } from './art';
+import { bramble, campfire, ICON, marcus, octave, RARITY_COLOR, slotIcon, turbo, type TurboMood } from './art';
 import { Scene } from './scene';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -20,6 +20,12 @@ const BARKS_DIG = [
 ] as const;
 const BARKS_FIND = ['ooh, shiny!', 'look at that!', 'into the pack!', 'that one glows!'];
 const BARKS_CAMP = ['zzz…', 'warm fire, good fire', 'training! sort of'];
+const BARKS_BRAMBLE = ['hand me that rivet', 'scrap is just gear that hasn’t met me yet', 'hold still, Turbo', 'tink tink tink'];
+
+/** A margin bonus shown as the Power multiplier it gives. */
+function powerMult(margin: number): string {
+  return `×${Math.pow(10, margin / 10).toFixed(2)}`;
+}
 
 function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -53,6 +59,7 @@ export class App {
     $('octave').innerHTML = octave();
     $('marcus').innerHTML = marcus();
     $('fire').innerHTML = campfire();
+    $('bramble').innerHTML = bramble();
     $('pack-icon').innerHTML = ICON.pack;
     $('gear-icon').innerHTML = ICON.gear;
     $('den-icon').innerHTML = ICON.den;
@@ -77,7 +84,14 @@ export class App {
         if (f.rarity >= 3) this.setMood('wow');
         if (f.rarity >= 2 && Math.random() < 0.5) this.bark(Math.random() < 0.5 ? 'octave' : 'marcus', BARKS_FIND[Math.floor(Math.random() * BARKS_FIND.length)]);
       }
-      if (ev.biomesEntered.length) this.showBanner(ev.biomesEntered[ev.biomesEntered.length - 1]);
+      if (ev.biomesEntered.includes(BRAMBLE_BIOME)) {
+        this.banner('BRAMBLE JOINS THE PARTY', 'A badger with a hammer');
+        this.bark('bramble', 'I’ll put that Scrap to work');
+      } else if (ev.biomesEntered.length) this.showBanner(ev.biomesEntered[ev.biomesEntered.length - 1]);
+      for (const it of ev.delivered) {
+        this.scene.burst(it.rarity);
+        this.bark('bramble', `finished: ${it.name}!`);
+      }
     }
     this.scene.setBiome(getBiome(biomeIndex(s.depth)));
     this.scene.digging = !s.camped;
@@ -129,6 +143,7 @@ export class App {
     $('btn-pack').classList.toggle('full', n > 0 && (s.camped || pendingUpgrades(s).length > 0));
     $('turbo').parentElement!.classList.toggle('camped', s.camped);
     $('fire').hidden = !s.camped;
+    $('bramble').hidden = !brambleJoined(s);
   }
 
   private setMood(m: TurboMood, force = false): void {
@@ -142,14 +157,24 @@ export class App {
   }
 
   private showBanner(k: number): void {
-    const b = getBiome(k);
+    this.banner(`NEW BIOME ${k}`, getBiome(k).name);
+  }
+
+  private banner(small: string, big: string): void {
     const el = $('banner');
-    el.innerHTML = `<small>NEW BIOME ${k}</small><b>${esc(b.name)}</b>`;
+    el.innerHTML = `<small>${esc(small)}</small><b>${esc(big)}</b>`;
     el.hidden = false;
     this.bannerHideAt = performance.now() + 4500;
   }
 
-  private bark(who: 'octave' | 'marcus' | 'turbo', text: string): void {
+  /** Tell the player what Bramble just did with the Scrap. */
+  private reportWorkshop(r: WorkshopReport): void {
+    const levels = r.reinforced.reduce((a, x) => a + x.to - x.from, 0);
+    if (levels) this.banner('BRAMBLE REINFORCED', `${levels} level${levels > 1 ? 's' : ''} · Power ${powerMult(reinforceMargin(this.s))}`);
+    else if (r.started) this.bark('bramble', 'starting a Commission!');
+  }
+
+  private bark(who: 'octave' | 'marcus' | 'turbo' | 'bramble', text: string): void {
     const el = $('bark');
     const sprite = $(who);
     const stage = sprite.parentElement!.getBoundingClientRect();
@@ -169,7 +194,8 @@ export class App {
     }
     if (now > this.nextBarkAt && !this.toast) {
       this.nextBarkAt = now + 45000 + Math.random() * 75000;
-      if (this.s.camped) this.bark(Math.random() < 0.5 ? 'octave' : 'marcus', BARKS_CAMP[Math.floor(Math.random() * BARKS_CAMP.length)]);
+      if (brambleJoined(this.s) && Math.random() < 0.25) this.bark('bramble', BARKS_BRAMBLE[Math.floor(Math.random() * BARKS_BRAMBLE.length)]);
+      else if (this.s.camped) this.bark(Math.random() < 0.5 ? 'octave' : 'marcus', BARKS_CAMP[Math.floor(Math.random() * BARKS_CAMP.length)]);
       else {
         const [who, line] = BARKS_DIG[Math.floor(Math.random() * BARKS_DIG.length)];
         this.bark(who, line);
@@ -226,9 +252,10 @@ export class App {
 
   private equipToast(): void {
     if (!this.toast) return;
-    equipFromPack(this.s, this.toast.item);
+    const report = equipFromPack(this.s, this.toast.item);
     this.closeToast();
     this.setMood('happy');
+    this.reportWorkshop(report);
     this.renderHud(true);
     this.onSave();
   }
@@ -288,28 +315,32 @@ export class App {
       const c = RARITY_COLOR[it.rarity];
       return `<div class="find anim-in" ${delay().replace('style="', `style="${rarityVars(it.rarity)};`)}>${slotIcon(it.slot, c.ink, 26)}<span>${esc(it.name)}</span></div>`;
     }).join('');
+    const joined = h.biomes.includes(BRAMBLE_BIOME) ? `<span>Bramble the badger joined at ${esc(getBiome(BRAMBLE_BIOME).name)}. She spends Scrap for you.</span>` : '';
     const biomes = h.biomes.length ? `<span>New biome${h.biomes.length > 1 ? 's' : ''}: ${h.biomes.map((k) => esc(getBiome(k).name)).join(', ')}</span>` : '';
     const training = h.trainedH > 0.01 ? `<span class="dim">Training while camped: ${fmtHours(h.trainedH)}</span>` : '';
     const sub = `${fmtHours(h.hours)} since you last opened it · depth ${fmtDepth(h.depthFrom)} → ${fmtDepth(h.depthTo)} · ${h.finds.toLocaleString('en-US')} finds`;
     this.openSheet('pack', `${this.head('The haul', sub)}
       <div class="sheet-body">
         ${h.upgrades.length ? `<span class="section" style="color:var(--good)">UPGRADES · ${h.upgrades.length}</span>${ups}` : ''}
+        ${h.delivered.length ? `<div class="card anim-in" ${delay()}><span>Bramble delivered <b>${h.delivered.map(esc).join(', ')}</b></span></div>` : ''}
         ${h.notable.length ? `<span class="section" style="color:${RARITY_COLOR[3].label}">RARE FINDS · ${h.notable.length}</span><div class="grid3">${rares}</div>` : ''}
         <span class="section" style="color:var(--muted)">EVERYTHING ELSE</span>
         <div class="card anim-in" ${delay()}>
           <span>${h.salvaged.toLocaleString('en-US')} finds salvaged → <b>+${fmt(h.scrap)} Scrap</b></span>
           <span class="dim">Scrap is kept for later: you’ll have ${fmt(new Decimal(s.scrap).plus(h.scrap))} in total (shown under Power).</span>
-          ${biomes}${training}
+          ${h.essence ? `<span>Rare salvage → <b>+${h.essence} Essence</b> <span class="dim">for Bramble’s Commissions</span></span>` : ''}
+          ${biomes}${joined}${training}
         </div>
       </div>
       <div class="sheet-foot"><button class="btn primary" id="equip-all">${h.upgrades.length ? `Equip ${h.upgrades.length} upgrade${h.upgrades.length > 1 ? 's' : ''}` : 'Back to digging'}</button></div>`);
     $('equip-all').onclick = () => {
-      applyHaul(s, h, Date.now());
+      const report = applyHaul(s, h, Date.now());
       this.offered.clear();
       this.nextToastAt = Date.now() + this.toastGapMs();
       this.onSave();
       this.closeSheet();
       this.setMood(h.upgrades.length ? 'happy' : 'dig', true);
+      this.reportWorkshop(report);
     };
   }
 
@@ -318,15 +349,40 @@ export class App {
     const rows = SLOTS.map((slot) => {
       const it = s.equipped[slot];
       const c = RARITY_COLOR[it.rarity];
+      const lvl = s.workshop.levels[slot];
       return `<div class="row" style="${rarityVars(it.rarity)}"><div class="tile">${slotIcon(slot, c.ink)}</div>
-        <div class="row-main"><span class="row-title">${esc(it.name)}</span>
+        <div class="row-main"><span class="row-title">${esc(it.name)}${lvl ? `<span class="lvl">+${lvl}</span>` : ''}</span>
         <span class="row-sub">${RARITIES[it.rarity]} · ${SLOT_LABEL[slot]} · found at depth ${fmtDepth(it.foundDepth)}</span></div>
         <b>${fmt(itemPower(it))}</b></div>`;
     }).join('');
     this.openSheet('gear', `${this.head('Turbo’s gear', `Party power ${fmt(partyPower(s))}`)}
       <div class="sheet-body">${rows}
+        ${brambleJoined(s) ? `<div class="card"><span class="dim">+N is Bramble’s Reinforce level. It belongs to the slot, so it stays when you swap gear.</span></div>` : ''}
         <div class="card"><span class="dim">Gear equips itself when you open the pack, or when you tap Equip on a find. Older gear falls behind as the party digs deeper, so the margin shrinks.</span></div>
       </div>`);
+  }
+
+  /** The Den's "Bramble's bench" section. */
+  private bench(): string {
+    const s = this.s;
+    if (!brambleJoined(s)) return '';
+    const w = s.workshop;
+    const next = SLOTS.reduce((a, b) => (w.levels[b] < w.levels[a] ? b : a));
+    const cost = reinforceCost(w.levels[next]);
+    const commission = w.commissionH !== null
+      ? `<span>Commission: <b>${fmtHours(w.commissionH)}</b> left <span class="dim">(Epic or better, for the weakest slot)</span></span>
+         <div class="progress"><div style="width:${Math.round((1 - w.commissionH / COMMISSION_HOURS) * 100)}%"></div></div>`
+      : `<span>Commission: <span class="dim">needs ${COMMISSION_COST} Essence (have ${w.essence}). Essence comes from salvaging Epic+ finds.</span></span>`;
+    const log = w.log.length ? `<span class="dim">${w.log.slice(0, 5).map(esc).join('<br>')}</span>` : '';
+    return `<span class="section" style="color:var(--muted)">BRAMBLE’S BENCH</span>
+      <div class="card">
+        <span>Reinforce: ${SLOTS.map((k) => `${SLOT_LABEL[k]} <b>+${w.levels[k]}</b>`).join(' · ')}</span>
+        <span>Power from Reinforce: <b>${powerMult(reinforceMargin(s))}</b></span>
+        <span class="dim">Next: ${SLOT_LABEL[next]} +${w.levels[next] + 1} for ${fmt(cost)} Scrap. Bramble spends it on her own.</span>
+        <span>Essence: <b>${w.essence}</b></span>
+        ${commission}
+        ${log}
+      </div>`;
   }
 
   private openDen(): void {
@@ -340,10 +396,12 @@ export class App {
           <div class="member"><div class="pic">${turbo('happy')}</div><b>Turbo</b><span>Hero. Leads the dig.</span></div>
           <div class="member"><div class="pic">${octave()}</div><b>Octave</b><span>Scout: +15% finds</span></div>
           <div class="member"><div class="pic">${marcus()}</div><b>Marcus</b><span>Lucky: ×1.2 Rare+</span></div>
+          ${brambleJoined(s) ? `<div class="member"><div class="pic">${bramble()}</div><b>Bramble</b><span>Smith: spends Scrap</span></div>` : ''}
         </div>
+        ${this.bench()}
         <span class="section" style="color:var(--muted)">JOURNAL</span>
         <div class="card">
-          <span>Scrap: <b>${fmt(new Decimal(s.scrap))}</b> <span class="dim">(Bramble will want this, later)</span></span>
+          <span>Scrap: <b>${fmt(new Decimal(s.scrap))}</b>${brambleJoined(s) ? '' : ` <span class="dim">(someone in Biome ${BRAMBLE_BIOME} will want this)</span>`}</span>
           <span>Training: <b>${fmtHours(s.trainedH)}</b></span>
         </div>
         <span class="section" style="color:var(--muted)">SETTINGS</span>

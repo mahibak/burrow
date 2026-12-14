@@ -52,3 +52,16 @@ export const MYTHIC_BIOME = 10;
 /** Companion passives (v1: the starting two). */
 export const OCTAVE_DROP_MULT = 1.15;
 export const MARCUS_RARE_MULT = 1.2;
+
+/** Workshop (Bramble). Reinforce level L -> L+1 costs 10^(REINFORCE_COST_EXP * (L+1)) Scrap. */
+export const BRAMBLE_BIOME = 3;
+export const REINFORCE_COST_EXP = 0.8;
+/** Each slot adds REINFORCE_MARGIN * sqrt(level); the party gets the average over slots. */
+export const REINFORCE_MARGIN = 0.6;
+/** Essence from salvaging each rarity. */
+export const ESSENCE_BY_RARITY = [0, 0, 0, 1, 3, 8];
+export const COMMISSION_COST = 10;
+export const COMMISSION_HOURS = 4;
+/** Commission rarity odds: Epic, Legendary, Mythic (Mythic only from MYTHIC_BIOME). */
+export const COMMISSION_ODDS = [0.85, 0.14, 0.01];
+export const WORKSHOP_LOG_CAP = 12;

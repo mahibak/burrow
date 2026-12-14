@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import Decimal from 'break_infinity.js';
 import { SLOTS } from './constants';
 import {
-  advance, applyHaul, digSpeed, hoursToCamp, marginU, newGame, pendingUpgrades, previewHaul, type GameState,
+  advance, applyHaul, bonusMargin, digSpeed, equipFromPack, hoursToCamp, marginU, newGame, pendingUpgrades,
+  previewHaul, reinforceCost, workshopTick, type GameState,
 } from './engine';
+import { makeItem } from './items';
 import { fmt } from './format';
 import { exportCode, importCode } from './save';
 
@@ -91,7 +93,67 @@ describe('pack', () => {
   });
 });
 
+describe('workshop', () => {
+  it('waits for Bramble, then reinforces the cheapest slot first', () => {
+    const s = freshAt(20); // biome 1: no Bramble yet
+    s.biome = 1;
+    s.scrap = '1000';
+    expect(workshopTick(s).reinforced).toEqual([]);
+    s.biome = 3;
+    const before = bonusMargin(s);
+    const r = workshopTick(s);
+    const levels = SLOTS.map((k) => s.workshop.levels[k]);
+    expect(Math.max(...levels) - Math.min(...levels)).toBeLessThanOrEqual(1);
+    expect(r.reinforced.length).toBe(SLOTS.length);
+    expect(new Decimal(s.scrap).lt(reinforceCost(Math.min(...levels)))).toBe(true);
+    expect(bonusMargin(s)).toBeGreaterThan(before);
+    expect(s.workshop.log[0]).toMatch(/^Reinforced/);
+  });
+
+  it('turns Epic salvage into Essence and a Commission into an Epic+ find in the pack', () => {
+    const s = freshAt(100);
+    s.biome = 3;
+    const rand = rng(7);
+    const epic = makeItem(999, rand, 90, { slot: 'drill', rarity: 3 });
+    s.equipped.drill = epic;
+    // A better drill replaces the Epic one: the Epic gets salvaged for Essence.
+    const better = makeItem(1000, rand, 120, { slot: 'drill', rarity: 0 });
+    s.pack.best.drill = better;
+    s.workshop.essence = 9;
+    const r = equipFromPack(s, better);
+    expect(r.started).toBe(true);
+    expect(s.workshop.essence).toBe(0);
+    expect(s.workshop.commissionH).toBe(4);
+    const ev = advance(s, 4.01, rand);
+    expect(ev.delivered.length).toBe(1);
+    expect(ev.delivered[0].rarity).toBeGreaterThanOrEqual(3);
+    expect(s.pack.delivered).toEqual([ev.delivered[0].name]);
+    expect(s.workshop.commissionH).toBeNull();
+    expect(previewHaul(s).delivered.length).toBe(1);
+  });
+
+  it('banks pack Essence when the pack is opened', () => {
+    const s = freshAt(100);
+    s.biome = 3;
+    s.pack.notable.push(makeItem(5000, rng(3), 50, { slot: 'charm', rarity: 4 }));
+    const h = previewHaul(s);
+    expect(h.essence).toBe(3);
+    applyHaul(s, h, 0);
+    expect(s.workshop.essence).toBe(3);
+  });
+});
+
 describe('save and format', () => {
+  it('fills in the Workshop for a save made before it existed', () => {
+    const old = JSON.parse(JSON.stringify(newGame(0)));
+    delete old.workshop;
+    delete old.pack.essence;
+    const s = importCode(btoa(JSON.stringify(old)), 0);
+    expect(s.workshop.levels.drill).toBe(0);
+    expect(s.workshop.commissionH).toBeNull();
+    expect(s.pack.essence).toBe(0);
+  });
+
   it('round-trips a save code', () => {
     const s = freshAt(10);
     advance(s, 5, rng(5));

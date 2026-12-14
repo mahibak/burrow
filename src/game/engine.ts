@@ -1,8 +1,9 @@
 import Decimal from 'break_infinity.js';
 import { biomeIndex } from './biomes';
 import {
-  BASE_MARGIN, CAMP_U, DROPS_PER_DEPTH, K, MAX_U, OCTAVE_DROP_MULT, PACK_NOTABLE_CAP, SLOTS,
-  STEP_H, UPGRADE_MIN, type Slot,
+  BASE_MARGIN, BRAMBLE_BIOME, CAMP_U, COMMISSION_COST, COMMISSION_HOURS, COMMISSION_ODDS, DROPS_PER_DEPTH,
+  ESSENCE_BY_RARITY, K, MAX_U, MYTHIC_BIOME, OCTAVE_DROP_MULT, PACK_NOTABLE_CAP, REINFORCE_COST_EXP,
+  REINFORCE_MARGIN, SLOT_LABEL, SLOTS, STEP_H, UPGRADE_MIN, WORKSHOP_LOG_CAP, type Rarity, type Slot,
 } from './constants';
 import { itemPower, itemScore, makeItem, starterItem, type Item, type Rand } from './items';
 
@@ -22,6 +23,24 @@ export interface Pack {
   hours: number;
   /** Item ids already offered as a toast, so they aren't offered twice. */
   offered: number[];
+  /** Essence from finds salvaged on this trip, banked when the pack is opened. */
+  essence: number;
+  /** Names of Bramble's Commissions delivered into the pack on this trip. */
+  delivered: string[];
+}
+
+export interface Workshop {
+  /** Reinforce level per slot. Belongs to the slot, so it stays when gear is swapped. */
+  levels: Record<Slot, number>;
+  essence: number;
+  /** Hours left on the Commission being crafted, or null when the bench is idle. */
+  commissionH: number | null;
+  log: string[];
+}
+
+export interface WorkshopReport {
+  reinforced: { slot: Slot; from: number; to: number }[];
+  started: boolean;
 }
 
 export interface GameState {
@@ -37,6 +56,7 @@ export interface GameState {
   totalFinds: number;
   biome: number;
   dropAccum: number;
+  workshop: Workshop;
   settings: { keepAwake: boolean };
 }
 
@@ -58,16 +78,25 @@ export interface Haul {
   scrap: Decimal;
   trainedH: number;
   biomes: number[];
+  essence: number;
+  delivered: string[];
 }
 
 export interface TickEvents {
   finds: Item[];
   biomesEntered: number[];
   campedNow: boolean;
+  delivered: Item[];
 }
 
 function emptyPack(nowMs: number, depth: number): Pack {
-  return { best: {}, notable: [], finds: 0, salvaged: 0, scrap: '0', sinceMs: nowMs, depthFrom: depth, trainedH: 0, biomes: [], hours: 0, offered: [] };
+  return { best: {}, notable: [], finds: 0, salvaged: 0, scrap: '0', sinceMs: nowMs, depthFrom: depth, trainedH: 0, biomes: [], hours: 0, offered: [], essence: 0, delivered: [] };
+}
+
+export function newWorkshop(): Workshop {
+  const levels = {} as Record<Slot, number>;
+  SLOTS.forEach((s) => (levels[s] = 0));
+  return { levels, essence: 0, commissionH: null, log: [] };
 }
 
 export function newGame(nowMs: number): GameState {
@@ -76,6 +105,7 @@ export function newGame(nowMs: number): GameState {
   return {
     v: 1, lastTickMs: nowMs, depth: 0, equipped, pack: emptyPack(nowMs, 0), camped: false,
     trainedH: 0, scrap: '0', nextId: SLOTS.length + 1, totalFinds: 0, biome: 0, dropAccum: 0,
+    workshop: newWorkshop(),
     settings: { keepAwake: true },
   };
 }
@@ -86,8 +116,12 @@ export function trainingBonus(trainedH: number): number {
   return 5 * Math.log10(1 + trainedH / 24);
 }
 
+export function reinforceMargin(s: GameState): number {
+  return SLOTS.reduce((a, k) => a + REINFORCE_MARGIN * Math.sqrt(s.workshop.levels[k]), 0) / SLOTS.length;
+}
+
 export function bonusMargin(s: GameState): number {
-  return trainingBonus(s.trainedH);
+  return trainingBonus(s.trainedH) + reinforceMargin(s);
 }
 
 export function fullMargin(s: GameState): number {
@@ -132,8 +166,9 @@ export function powerGain(item: Item, old: Item): number {
 
 /** Advance the world by `hours`. Works the same for a frame (app open) or a week (offline catch-up). */
 export function advance(s: GameState, hours: number, rand: Rand): TickEvents {
-  const ev: TickEvents = { finds: [], biomesEntered: [], campedNow: false };
+  const ev: TickEvents = { finds: [], biomesEntered: [], campedNow: false, delivered: [] };
   s.pack.hours += hours;
+  craft(s, hours, rand, ev);
   let left = hours;
   while (left > 1e-12) {
     if (s.camped) {
@@ -169,6 +204,7 @@ export function advance(s: GameState, hours: number, rand: Rand): TickEvents {
   }
   // Keep per-frame event lists small during huge catch-ups; the pack holds the real record.
   if (ev.finds.length > 200) ev.finds = ev.finds.filter((f) => f.rarity >= 2).slice(-50);
+  workshopTick(s);
   return ev;
 }
 
@@ -179,6 +215,7 @@ function salvageValue(it: Item): Decimal {
 function salvageIntoPack(s: GameState, it: Item): void {
   s.pack.salvaged++;
   s.pack.scrap = new Decimal(s.pack.scrap).plus(salvageValue(it)).toString();
+  s.pack.essence += ESSENCE_BY_RARITY[it.rarity];
 }
 
 function setAside(s: GameState, it: Item): void {
@@ -216,11 +253,13 @@ export function pendingUpgrades(s: GameState): Upgrade[] {
 }
 
 /** Equip one item straight from the pack (a tapped toast). */
-export function equipFromPack(s: GameState, it: Item): void {
+export function equipFromPack(s: GameState, it: Item): WorkshopReport {
   const old = s.equipped[it.slot];
   s.equipped[it.slot] = it;
   if (s.pack.best[it.slot]?.id === it.id) delete s.pack.best[it.slot];
   s.scrap = new Decimal(s.scrap).plus(salvageValue(old)).toString();
+  s.workshop.essence += ESSENCE_BY_RARITY[old.rarity];
+  return workshopTick(s);
 }
 
 /** What opening the pack would show. Pure: nothing changes until applyHaul. */
@@ -229,28 +268,109 @@ export function previewHaul(s: GameState): Haul {
   const upIds = new Set(upgrades.map((u) => u.item.id));
   let scrap = new Decimal(s.pack.scrap);
   let salvaged = s.pack.salvaged;
+  let essence = s.pack.essence;
+  const salvage = (it: Item) => {
+    scrap = scrap.plus(salvageValue(it));
+    essence += ESSENCE_BY_RARITY[it.rarity];
+  };
   for (const slot of SLOTS) {
     const it = s.pack.best[slot];
     if (it && !upIds.has(it.id)) {
-      scrap = scrap.plus(salvageValue(it));
+      salvage(it);
       salvaged++;
     }
   }
-  for (const u of upgrades) scrap = scrap.plus(salvageValue(u.old));
-  for (const it of s.pack.notable) scrap = scrap.plus(salvageValue(it));
+  for (const u of upgrades) salvage(u.old);
+  for (const it of s.pack.notable) salvage(it);
   const notable = s.pack.notable.slice().sort((a, b) => b.rarity - a.rarity || itemScore(b) - itemScore(a));
   return {
     hours: s.pack.hours, depthFrom: s.pack.depthFrom, depthTo: s.depth, finds: s.pack.finds,
     upgrades, notable, salvaged, scrap, trainedH: s.pack.trainedH, biomes: s.pack.biomes.slice(),
+    essence, delivered: s.pack.delivered.slice(),
   };
 }
 
 /** Open the pack: equip every upgrade, salvage the rest, start a fresh trip. */
-export function applyHaul(s: GameState, haul: Haul, nowMs: number): void {
+export function applyHaul(s: GameState, haul: Haul, nowMs: number): WorkshopReport {
   for (const u of haul.upgrades) s.equipped[u.item.slot] = u.item;
   s.scrap = new Decimal(s.scrap).plus(haul.scrap).toString();
+  s.workshop.essence += haul.essence;
   s.pack = emptyPack(nowMs, s.depth);
   s.camped = false;
+  return workshopTick(s);
+}
+
+// ---- Workshop (Bramble) -------------------------------------------------
+
+export function brambleJoined(s: GameState): boolean {
+  return s.biome >= BRAMBLE_BIOME;
+}
+
+/** Scrap needed to take a slot from `level` to `level + 1`. */
+export function reinforceCost(level: number): Decimal {
+  return Decimal.pow(10, REINFORCE_COST_EXP * (level + 1));
+}
+
+function log(s: GameState, line: string): void {
+  s.workshop.log.unshift(line);
+  s.workshop.log.length = Math.min(s.workshop.log.length, WORKSHOP_LOG_CAP);
+}
+
+/** Bramble spends Scrap on the cheapest slot first, then starts a Commission if there's Essence. */
+export function workshopTick(s: GameState): WorkshopReport {
+  const report: WorkshopReport = { reinforced: [], started: false };
+  if (!brambleJoined(s)) return report;
+  const w = s.workshop;
+  let scrap = new Decimal(s.scrap);
+  const from = { ...w.levels };
+  for (let guard = 0; guard < 100000; guard++) {
+    const slot = SLOTS.reduce((a, b) => (w.levels[b] < w.levels[a] ? b : a));
+    const cost = reinforceCost(w.levels[slot]);
+    if (scrap.lt(cost)) break;
+    scrap = scrap.minus(cost);
+    w.levels[slot]++;
+  }
+  s.scrap = scrap.toString();
+  for (const slot of SLOTS) {
+    if (w.levels[slot] > from[slot]) report.reinforced.push({ slot, from: from[slot], to: w.levels[slot] });
+  }
+  if (report.reinforced.length) {
+    log(s, 'Reinforced ' + report.reinforced.map((r) => `${SLOT_LABEL[r.slot]} +${r.from} → +${r.to}`).join(', '));
+  }
+  if (w.commissionH === null && w.essence >= COMMISSION_COST) {
+    w.essence -= COMMISSION_COST;
+    w.commissionH = COMMISSION_HOURS;
+    report.started = true;
+    log(s, 'Started a Commission');
+  }
+  return report;
+}
+
+/** Advance Bramble's Commission; a finished piece goes into the pack like any find. */
+function craft(s: GameState, hours: number, rand: Rand, ev: TickEvents): void {
+  const w = s.workshop;
+  let left = hours;
+  while (w.commissionH !== null && left > 0) {
+    const step = Math.min(left, w.commissionH);
+    w.commissionH -= step;
+    left -= step;
+    if (w.commissionH > 1e-9) break;
+    const stalest = SLOTS.reduce((a, b) => (itemScore(s.equipped[b]) < itemScore(s.equipped[a]) ? b : a));
+    const x = rand();
+    let rarity: Rarity = x < COMMISSION_ODDS[0] ? 3 : x < COMMISSION_ODDS[0] + COMMISSION_ODDS[1] ? 4 : 5;
+    if (rarity === 5 && biomeIndex(s.depth) < MYTHIC_BIOME) rarity = 4;
+    const it = makeItem(s.nextId++, rand, s.depth, { slot: stalest, rarity });
+    addToPack(s, it);
+    s.pack.delivered.push(it.name);
+    ev.delivered.push(it);
+    log(s, `Finished ${it.name}`);
+    w.commissionH = null;
+    if (w.essence >= COMMISSION_COST) {
+      w.essence -= COMMISSION_COST;
+      w.commissionH = COMMISSION_HOURS;
+      log(s, 'Started a Commission');
+    }
+  }
 }
 
 export function packCount(s: GameState): number {

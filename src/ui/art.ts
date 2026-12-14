@@ -74,6 +74,24 @@ export function marcus(): string {
 </svg>`;
 }
 
+/** Bramble the badger, the party's smith. */
+export function bramble(): string {
+  return `<svg viewBox="0 0 64 74" role="img" aria-label="Bramble" class="sprite-svg">
+  <defs><linearGradient id="br-fur" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5b5550"/><stop offset="1" stop-color="#37322e"/></linearGradient></defs>
+  <rect x="17" y="50" width="30" height="22" rx="9" fill="url(#br-fur)" stroke="#1d1a18" stroke-width="2.5"/>
+  <path d="M23 52 h18 v18 h-18z" fill="#8a5a33" stroke="#1d1a18" stroke-width="2"/>
+  <circle cx="13" cy="20" r="6" fill="#4a4440" stroke="#1d1a18" stroke-width="2.5"/>
+  <circle cx="51" cy="20" r="6" fill="#4a4440" stroke="#1d1a18" stroke-width="2.5"/>
+  <path d="M32 8 C48 8 56 20 54 32 C52 44 42 50 32 50 C22 50 12 44 10 32 C8 20 16 8 32 8Z" fill="url(#br-fur)" stroke="#1d1a18" stroke-width="2.5"/>
+  <path d="M32 9 C36 9 38 14 38 24 C38 34 36 42 32 48 C28 42 26 34 26 24 C26 14 28 9 32 9Z" fill="#f2ece0"/>
+  <path d="M14 26 C18 22 22 24 24 30 C20 34 16 32 14 26Z M50 26 C46 22 42 24 40 30 C44 34 48 32 50 26Z" fill="#1d1a18"/>
+  <circle cx="21" cy="29" r="2.6" fill="#f7d27c"/><circle cx="43" cy="29" r="2.6" fill="#f7d27c"/>
+  <ellipse cx="32" cy="45" rx="4" ry="3" fill="#1d1a18"/>
+  <path d="M48 58 l10 -10" stroke="#8a6a48" stroke-width="3.5" stroke-linecap="round"/>
+  <rect x="53" y="40" width="10" height="7" rx="1.5" transform="rotate(45 58 43.5)" fill="#9aa3ad" stroke="#1d1a18" stroke-width="2"/>
+</svg>`;
+}
+
 export function campfire(): string {
   return `<svg viewBox="0 0 60 40" aria-hidden="true" class="sprite-svg">
   <path d="M8 36 L52 30 M8 30 L52 36" stroke="#6b4426" stroke-width="5" stroke-linecap="round"/>

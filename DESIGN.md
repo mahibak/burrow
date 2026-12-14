@@ -78,11 +78,11 @@ never stops growing, and it means time away is never wasted.
 
 | Habit | Day 7 | Day 30 | Day 120 | Year 1 | Power at year 1 |
 |---|---|---|---|---|---|
-| Daily, 10 min | depth 98 (biome 3) | 645 (8) | 4,393 (20) | 20,301 (45) | 1e2030 |
-| Twice daily | 200 (4) | 1,264 (11) | 8,453 (29) | 40,970 (64) | 1e4097 |
-| Daily + 3h TV, 30% of toasts | 363 (6) | 2,653 (16) | 18,230 (42) | 90,965 (95) | 1e9097 |
-| Daily + 3h TV, 60% of toasts | 443 (6) | 3,231 (17) | 22,320 (47) | 113,395 (106) | 1e11340 |
-| Weekly, 10 min | 11 (1) | 88 (2) | 463 (6) | 1,903 (13) | 1e190 |
+| Daily, 10 min | depth 87 (biome 2) | 633 (7) | 4,376 (20) | 20,276 (45) | 1e2028 |
+| Twice daily | 185 (4) | 1,238 (11) | 8,409 (28) | 40,896 (63) | 1e4090 |
+| Daily + 3h TV, 30% of toasts | 348 (5) | 2,627 (16) | 18,180 (42) | 90,866 (95) | 1e9087 |
+| Daily + 3h TV, 60% of toasts | 427 (6) | 3,199 (17) | 22,263 (47) | 113,293 (106) | 1e11329 |
+| Weekly, 10 min | 10 (0) | 78 (2) | 449 (6) | 1,882 (13) | 1e188 |
 
 - **A closed dig lasts about 19.5h** in every profile.
 - **Plain JS numbers (1e308) run out** around day 105 for a daily player and around day 29
@@ -209,8 +209,10 @@ It runs automatically. The only control is one switch.
 - **Reinforce:** Scrap is spent automatically on the 6 slots, cheapest first. Levels
   belong to the **slot**, not the item, so swapping gear keeps them. Each level
   costs about 10× the last, and the bonus grows with the square root of the level (the sim uses
-  `0.6 · √(depth / 8)`).
-- **Commissions:** 10 Essence, 4 real hours. Always Epic or better. The finished
+  `0.6 · √(depth / 8)` from biome 3, when Bramble joins). Level L → L+1 costs
+  `10^(0.8·(L+1))` Scrap; the margin bonus is the mean over slots of `0.6 · √L`.
+- **Essence:** Epic 1, Legendary 3, Mythic 8.
+- **Commissions:** 10 Essence, 4 hours (offline counts). Epic 85%, Legendary 14%, Mythic 1% (Mythic from biome 10), for the slot with the weakest gear. The finished
   piece goes into the pack, or shows up as a toast if the app is open.
 - **Focus switch** (free): **Collection** crafts missing Codex entries first;
   **Power** crafts the best upgrade for the stalest slot.

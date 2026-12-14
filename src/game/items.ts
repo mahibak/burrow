@@ -59,9 +59,9 @@ export function rollRarity(rand: Rand, depth: number): Rarity {
   return 0;
 }
 
-export function makeItem(id: number, rand: Rand, depth: number): Item {
-  const slot = SLOTS[Math.floor(rand() * SLOTS.length)];
-  const rarity = rollRarity(rand, depth);
+export function makeItem(id: number, rand: Rand, depth: number, force: { slot?: Slot; rarity?: Rarity } = {}): Item {
+  const slot = force.slot ?? SLOTS[Math.floor(rand() * SLOTS.length)];
+  const rarity = force.rarity ?? rollRarity(rand, depth);
   const roll = Math.round(rand() * ROLL_MAX * 10) / 10;
   const biome = getBiome(biomeIndex(depth));
   const types = TYPE_NAMES[slot];
