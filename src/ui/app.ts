@@ -1,3 +1,4 @@
+import Decimal from 'break_infinity.js';
 import { biomeIndex, getBiome } from '../game/biomes';
 import { CAMP_U, RARITIES, SLOT_LABEL, SLOTS, TOAST_GAP_MAX_MIN, TOAST_GAP_MEAN_MIN, TOAST_GAP_MIN_MIN, TOAST_SECONDS } from '../game/constants';
 import {
@@ -110,6 +111,7 @@ export class App {
     $('depth').textContent = fmtDepth(s.depth);
     $('biome').textContent = `Biome ${b.index} · ${b.name}`;
     $('power').textContent = fmt(partyPower(s));
+    $('scrap').textContent = fmt(new Decimal(s.scrap));
     const u = marginU(s);
     const pct = Math.round(Math.min(1, u) * 100);
     const fill = $('margin-fill');
@@ -295,7 +297,8 @@ export class App {
         ${h.notable.length ? `<span class="section" style="color:${RARITY_COLOR[3].label}">RARE FINDS · ${h.notable.length}</span><div class="grid3">${rares}</div>` : ''}
         <span class="section" style="color:var(--muted)">EVERYTHING ELSE</span>
         <div class="card anim-in" ${delay()}>
-          <span>${h.salvaged.toLocaleString('en-US')} finds salvaged → <b>Scrap ${fmt(h.scrap)}</b></span>
+          <span>${h.salvaged.toLocaleString('en-US')} finds salvaged → <b>+${fmt(h.scrap)} Scrap</b></span>
+          <span class="dim">Scrap is kept for later: you’ll have ${fmt(new Decimal(s.scrap).plus(h.scrap))} in total (shown under Power).</span>
           ${biomes}${training}
         </div>
       </div>
@@ -340,7 +343,7 @@ export class App {
         </div>
         <span class="section" style="color:var(--muted)">JOURNAL</span>
         <div class="card">
-          <span>Scrap: <b>${fmt(Number(s.scrap) || 0)}</b> <span class="dim">(Bramble will want this, later)</span></span>
+          <span>Scrap: <b>${fmt(new Decimal(s.scrap))}</b> <span class="dim">(Bramble will want this, later)</span></span>
           <span>Training: <b>${fmtHours(s.trainedH)}</b></span>
         </div>
         <span class="section" style="color:var(--muted)">SETTINGS</span>
