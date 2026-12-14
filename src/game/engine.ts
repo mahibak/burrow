@@ -2,7 +2,7 @@ import Decimal from 'break_infinity.js';
 import { biomeIndex } from './biomes';
 import {
   BASE_MARGIN, BRAMBLE_BIOME, CAMP_U, COMMISSION_COST, COMMISSION_HOURS, COMMISSION_ODDS, DROPS_PER_DEPTH,
-  ESSENCE_BY_RARITY, K, MAX_U, MYTHIC_BIOME, OCTAVE_DROP_MULT, PACK_NOTABLE_CAP, REINFORCE_COST_EXP,
+  ESSENCE_BY_RARITY, K, LOOSE_SCRAP, MAX_U, MYTHIC_BIOME, OCTAVE_DROP_MULT, PACK_NOTABLE_CAP, REINFORCE_COST_EXP,
   REINFORCE_MARGIN, SLOT_LABEL, SLOTS, STEP_H, UPGRADE_MIN, WORKSHOP_LOG_CAP, type Rarity, type Slot,
 } from './constants';
 import { itemPower, itemScore, makeItem, starterItem, type Item, type Rand } from './items';
@@ -87,6 +87,8 @@ export interface TickEvents {
   biomesEntered: number[];
   campedNow: boolean;
   delivered: Item[];
+  /** Loose Scrap picked up from the rock this tick (already in the pack). */
+  loose: Decimal;
 }
 
 function emptyPack(nowMs: number, depth: number): Pack {
@@ -166,7 +168,7 @@ export function powerGain(item: Item, old: Item): number {
 
 /** Advance the world by `hours`. Works the same for a frame (app open) or a week (offline catch-up). */
 export function advance(s: GameState, hours: number, rand: Rand): TickEvents {
-  const ev: TickEvents = { finds: [], biomesEntered: [], campedNow: false, delivered: [] };
+  const ev: TickEvents = { finds: [], biomesEntered: [], campedNow: false, delivered: [], loose: new Decimal(0) };
   s.pack.hours += hours;
   craft(s, hours, rand, ev);
   let left = hours;
@@ -186,6 +188,7 @@ export function advance(s: GameState, hours: number, rand: Rand): TickEvents {
     const dd = digSpeed(s) * dt;
     s.depth += dd;
     left -= dt;
+    ev.loose = ev.loose.plus(looseScrap(d0, dd));
 
     s.dropAccum += dd * DROPS_PER_DEPTH * OCTAVE_DROP_MULT;
     while (s.dropAccum >= 1) {
@@ -202,10 +205,17 @@ export function advance(s: GameState, hours: number, rand: Rand): TickEvents {
       s.pack.biomes.push(s.biome);
     }
   }
+  if (ev.loose.gt(0)) s.pack.scrap = new Decimal(s.pack.scrap).plus(ev.loose).toString();
   // Keep per-frame event lists small during huge catch-ups; the pack holds the real record.
   if (ev.finds.length > 200) ev.finds = ev.finds.filter((f) => f.rarity >= 2).slice(-50);
   workshopTick(s);
   return ev;
+}
+
+/** Loose Scrap for digging from d0 to d0 + dd: the integral of LOOSE_SCRAP·10^(d/10), so step size doesn't matter. */
+export function looseScrap(d0: number, dd: number): Decimal {
+  if (dd <= 0) return new Decimal(0);
+  return Decimal.pow(10, d0 / 10).times(LOOSE_SCRAP * (10 / Math.LN10) * Math.expm1((dd / 10) * Math.LN10));
 }
 
 function salvageValue(it: Item): Decimal {

@@ -94,6 +94,20 @@ never stops growing, and it means time away is never wasted.
   depth, biome count or level. Linear margin growth makes depth exponential and breaks the
   number library within a couple of years. Re-run `tools/sim.py` after any balance change.
 
+## On screen, second to second
+
+The economy moves on a scale of hours, so the screen needs its own rhythm on top.
+
+- **Rocks:** a rock rises to Turbo's feet every couple of seconds and he grinds it. Each rock takes
+  1 hit with fresh gear and up to 7 near the wall, so a shrinking margin can be seen as well as read.
+- **Veins:** a real find waits inside the next rock, which glows in the find's rarity colour. When it
+  breaks, the item's name floats up and its icon flies into the Pack; the badge counts it on arrival.
+- **Loose Scrap:** digging also picks up Scrap from the rock, `0.1 · 10^(depth/10)` per depth (about a
+  fifth of what salvage gives). Plain rocks show it as "+X Scrap" and send bits to the Pack.
+- **Layers:** every 10 depth is a named layer ("Oldbrick Ledge") with a short banner and a slight tint
+  change. Depth shows metres within the current unit (1 depth = 100 m).
+- **Power** counts up to its new value and pulses when it jumps.
+
 ## Items
 
 ### Slots: 6, all on Turbo

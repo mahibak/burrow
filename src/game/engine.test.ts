@@ -3,7 +3,7 @@ import Decimal from 'break_infinity.js';
 import { SLOTS } from './constants';
 import {
   advance, applyHaul, bonusMargin, digSpeed, equipFromPack, hoursToCamp, marginU, newGame, pendingUpgrades,
-  previewHaul, reinforceCost, workshopTick, type GameState,
+  looseScrap, previewHaul, reinforceCost, workshopTick, type GameState,
 } from './engine';
 import { makeItem } from './items';
 import { fmt } from './format';
@@ -71,6 +71,14 @@ describe('closed dig', () => {
     for (let i = 0; i < 30 * 60; i++) advance(b, 1 / 60, r);
     expect(Math.abs(a.depth - b.depth)).toBeLessThan(0.05);
     expect(a.trainedH).toBeCloseTo(b.trainedH, 1);
+  });
+
+  it('picks up loose Scrap while digging, the same however it is stepped', () => {
+    expect(looseScrap(100, 10).toNumber()).toBeCloseTo(looseScrap(100, 4).plus(looseScrap(104, 6)).toNumber(), 3);
+    const s = freshAt(50);
+    const ev = advance(s, 1, rng(4));
+    expect(ev.loose.gt(0)).toBe(true);
+    expect(new Decimal(s.pack.scrap).gte(ev.loose)).toBe(true);
   });
 });
 

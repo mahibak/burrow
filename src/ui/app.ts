@@ -1,5 +1,5 @@
 import Decimal from 'break_infinity.js';
-import { biomeIndex, getBiome } from '../game/biomes';
+import { biomeIndex, getBiome, layerIndex, layerName } from '../game/biomes';
 import { BRAMBLE_BIOME, CAMP_U, COMMISSION_COST, COMMISSION_HOURS, RARITIES, SLOT_LABEL, SLOTS, TOAST_GAP_MAX_MIN, TOAST_GAP_MEAN_MIN, TOAST_GAP_MIN_MIN, TOAST_SECONDS } from '../game/constants';
 import {
   advance, applyHaul, brambleJoined, digSpeed, equipFromPack, hoursToCamp, marginU, packCount, partyPower,
@@ -51,10 +51,24 @@ export class App {
   private lastHud = 0;
   private sheet: 'pack' | 'gear' | 'den' | null = null;
   private debug = new URLSearchParams(location.search).has('debug');
+  /** Finds shown in a rock or flying to the pack, not yet counted on the badge. */
+  private inFlight = 0;
+  /** Loose Scrap picked up since the last rock broke, shown when one does. */
+  private looseAcc = new Decimal(0);
+  private layer: number;
+  private powerShown: number;
+  private powerTarget: number;
+  private powerText = '';
 
   constructor(private s: GameState, private onSave: () => void) {
     this.scene = new Scene($('scene') as HTMLCanvasElement, getBiome(biomeIndex(s.depth)));
     this.nextToastAt = Date.now() + 15000;
+    this.layer = layerIndex(s.depth);
+    this.scene.setLayer(this.layer);
+    this.powerShown = this.powerTarget = partyPower(s).log10();
+    this.scene.target = () => this.packPoint('canvas');
+    this.scene.onBreak = (x, y, items) => this.rockBroke(x, y, items);
+    this.scene.onBitArrive = () => this.bump($('pack-count'), 'tick');
     s.pack.offered.forEach((id) => this.offered.add(id));
     $('octave').innerHTML = octave();
     $('marcus').innerHTML = marcus();
@@ -78,24 +92,31 @@ export class App {
     const live = hours < 5 / 3600; // under 5s: live play; more: we were away (catch-up, no fanfare)
     const ev = advance(s, hours, Math.random);
 
+    const layer = layerIndex(s.depth);
     if (live) {
       for (const f of ev.finds) {
-        this.scene.burst(f.rarity);
-        if (f.rarity >= 3) this.setMood('wow');
-        if (f.rarity >= 2 && Math.random() < 0.5) this.bark(Math.random() < 0.5 ? 'octave' : 'marcus', BARKS_FIND[Math.floor(Math.random() * BARKS_FIND.length)]);
+        this.scene.enqueue(f);
+        this.inFlight++;
       }
+      this.looseAcc = this.looseAcc.plus(ev.loose);
       if (ev.biomesEntered.includes(BRAMBLE_BIOME)) {
         this.banner('BRAMBLE JOINS THE PARTY', 'A badger with a hammer');
         this.bark('bramble', 'I’ll put that Scrap to work');
       } else if (ev.biomesEntered.length) this.showBanner(ev.biomesEntered[ev.biomesEntered.length - 1]);
+      else if (layer > this.layer) this.banner(`LAYER ${layer}`, layerName(s.depth), 3000);
       for (const it of ev.delivered) {
         this.scene.burst(it.rarity);
         this.bark('bramble', `finished: ${it.name}!`);
       }
     }
+    this.layer = layer;
     this.scene.setBiome(getBiome(biomeIndex(s.depth)));
+    this.scene.setLayer(layer);
     this.scene.digging = !s.camped;
-    this.scene.pace = marginU(s);
+    const u = marginU(s);
+    this.scene.pace = u;
+    this.scene.hardness = u >= 0.9 ? 1 : 1 + ((0.9 - u) / 0.85) * 6;
+    this.animatePower(live, dtSec);
     this.scene.frame(dtSec);
 
     this.updateToast(nowMs);
@@ -111,6 +132,84 @@ export class App {
     if (performance.now() - this.lastHud > 250) this.renderHud();
   }
 
+  // ---- Loot effects -------------------------------------------------------
+
+  /** The Pack button's centre, in app or canvas coordinates. */
+  private packPoint(space: 'app' | 'canvas'): { x: number; y: number } {
+    const b = $('btn-pack').getBoundingClientRect();
+    const o = (space === 'app' ? $('app') : $('scene')).getBoundingClientRect();
+    return { x: b.left + b.width / 2 - o.left, y: b.top + b.height / 2 - o.top };
+  }
+
+  private bump(el: HTMLElement, cls: string): void {
+    el.classList.remove(cls);
+    void el.offsetWidth; // restart the animation
+    el.classList.add(cls);
+  }
+
+  private rockBroke(x: number, y: number, items: Item[]): void {
+    const c = $('scene').getBoundingClientRect();
+    const a = $('app').getBoundingClientRect();
+    const px = c.left - a.left + x, py = c.top - a.top + y;
+    const fx = $('fx');
+    const label = (text: string, cls: string, style: string, dy: number, delay: number) => {
+      const el = document.createElement('div');
+      el.className = `fx-label ${cls}`;
+      el.textContent = text;
+      el.style.cssText = `${style};left:${px}px;top:${py - 28 - dy}px;animation-delay:${delay}s`;
+      fx.appendChild(el);
+      el.addEventListener('animationend', () => el.remove());
+    };
+    if (!items.length) {
+      if (this.looseAcc.gte(0.1)) {
+        label(`+${fmt(this.looseAcc)} Scrap`, 'scrap', '', 0, 0);
+        this.looseAcc = new Decimal(0);
+      }
+      return;
+    }
+    const shown = items.slice().sort((p, q) => q.rarity - p.rarity).slice(0, 3);
+    this.inFlight = Math.max(0, this.inFlight - (items.length - shown.length));
+    const to = this.packPoint('app');
+    shown.forEach((it, i) => {
+      label(it.name, '', rarityVars(it.rarity), i * 24, i * 0.15);
+      const icon = document.createElement('div');
+      icon.className = 'fx-icon';
+      icon.style.cssText = rarityVars(it.rarity);
+      icon.innerHTML = slotIcon(it.slot, RARITY_COLOR[it.rarity].ink, 22);
+      fx.appendChild(icon);
+      const midX = (px + to.x) / 2 + (Math.random() - 0.5) * 60, midY = Math.min(py, to.y) - 70;
+      const anim = icon.animate([
+        { transform: `translate(${px}px, ${py}px) scale(0.4)`, opacity: 0 },
+        { transform: `translate(${px}px, ${py - 40}px) scale(1.15)`, opacity: 1, offset: 0.3 },
+        { transform: `translate(${midX}px, ${midY}px) scale(1)`, opacity: 1, offset: 0.6 },
+        { transform: `translate(${to.x}px, ${to.y}px) scale(0.5)`, opacity: 0.7 },
+      ], { duration: 1300, delay: 300 + i * 200, easing: 'ease-in', fill: 'backwards' });
+      anim.onfinish = () => {
+        icon.remove();
+        this.inFlight = Math.max(0, this.inFlight - 1);
+        this.bump($('btn-pack'), 'bump');
+        this.renderHud(true);
+      };
+    });
+    const best = shown[0].rarity;
+    if (best >= 3) this.setMood('wow');
+    if (best >= 2 && Math.random() < 0.5) this.bark(Math.random() < 0.5 ? 'octave' : 'marcus', BARKS_FIND[Math.floor(Math.random() * BARKS_FIND.length)]);
+  }
+
+  /** Power counts up to its new value, with a pulse when it jumps (equip, reinforce). */
+  private animatePower(live: boolean, dtSec: number): void {
+    const target = partyPower(this.s).log10();
+    if (live && target - this.powerTarget > 0.02) this.bump($('power'), 'pulse');
+    this.powerTarget = target;
+    this.powerShown = live ? this.powerShown + (target - this.powerShown) * Math.min(1, dtSec * 2.5) : target;
+    if (Math.abs(target - this.powerShown) < 1e-4) this.powerShown = target;
+    const text = fmt(Decimal.pow(10, this.powerShown));
+    if (text !== this.powerText) {
+      this.powerText = text;
+      $('power').textContent = text;
+    }
+  }
+
   /** The app is going to the background: any open toast quietly stays in the pack. */
   pause(): void {
     if (this.toast) this.dismissToast();
@@ -124,8 +223,10 @@ export class App {
     const b = getBiome(biomeIndex(s.depth));
     $('depth').textContent = fmtDepth(s.depth);
     $('biome').textContent = `Biome ${b.index} · ${b.name}`;
-    $('power').textContent = fmt(partyPower(s));
     $('scrap').textContent = fmt(new Decimal(s.scrap));
+    const inPack = new Decimal(s.pack.scrap);
+    $('pack-scrap').textContent = inPack.gt(0) ? `+${fmt(inPack)} in pack` : '';
+    $('depth-sub').textContent = `+${((s.depth % 1) * 100).toFixed(1)} m · ${layerName(s.depth)}`;
     const u = marginU(s);
     const pct = Math.round(Math.min(1, u) * 100);
     const fill = $('margin-fill');
@@ -138,7 +239,7 @@ export class App {
     else if (u <= CAMP_U * 1.2) status = 'Nearly at the wall…';
     else status = `Digging · ${digSpeed(s) < 10 ? digSpeed(s).toFixed(1) : Math.round(digSpeed(s))} depth/h · camp in ~${fmtHours(hoursToCamp(s))}`;
     $('status').textContent = status;
-    const n = packCount(s);
+    const n = Math.max(0, packCount(s) - this.inFlight);
     $('pack-count').textContent = n > 999 ? fmt(n) : String(n);
     $('btn-pack').classList.toggle('full', n > 0 && (s.camped || pendingUpgrades(s).length > 0));
     $('turbo').parentElement!.classList.toggle('camped', s.camped);
@@ -160,11 +261,11 @@ export class App {
     this.banner(`NEW BIOME ${k}`, getBiome(k).name);
   }
 
-  private banner(small: string, big: string): void {
+  private banner(small: string, big: string, ms = 4500): void {
     const el = $('banner');
     el.innerHTML = `<small>${esc(small)}</small><b>${esc(big)}</b>`;
     el.hidden = false;
-    this.bannerHideAt = performance.now() + 4500;
+    this.bannerHideAt = performance.now() + ms;
   }
 
   /** Tell the player what Bramble just did with the Scrap. */
@@ -335,6 +436,9 @@ export class App {
       <div class="sheet-foot"><button class="btn primary" id="equip-all">${h.upgrades.length ? `Equip ${h.upgrades.length} upgrade${h.upgrades.length > 1 ? 's' : ''}` : 'Back to digging'}</button></div>`);
     $('equip-all').onclick = () => {
       const report = applyHaul(s, h, Date.now());
+      this.scene.clearQueue();
+      this.inFlight = 0;
+      this.looseAcc = new Decimal(0);
       this.offered.clear();
       this.nextToastAt = Date.now() + this.toastGapMs();
       this.onSave();

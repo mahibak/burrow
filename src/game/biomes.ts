@@ -82,3 +82,17 @@ function hueShift(hex: string, deg: number): string {
   const to = (v: number) => Math.round((v + m) * 255).toString(16).padStart(2, '0');
   return `#${to(r)}${to(g)}${to(b)}`;
 }
+
+const LAYER_NOUNS = ['Seam', 'Ledge', 'Vein', 'Shelf', 'Pocket', 'Lode', 'Drift', 'Band', 'Hollow', 'Bed', 'Crust', 'Knot'];
+
+/** Layers are 10 depth thick and named after their biome's material. */
+export function layerIndex(depth: number): number {
+  return Math.floor(Math.max(0, depth) / 10);
+}
+
+export function layerName(depth: number): string {
+  const L = layerIndex(depth);
+  const a = Math.sin(L * 78.233) * 43758.5453;
+  const noun = LAYER_NOUNS[Math.floor((a - Math.floor(a)) * LAYER_NOUNS.length)];
+  return `${getBiome(biomeIndex(depth)).material} ${noun}`;
+}

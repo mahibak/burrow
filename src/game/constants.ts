@@ -65,3 +65,8 @@ export const COMMISSION_HOURS = 4;
 /** Commission rarity odds: Epic, Legendary, Mythic (Mythic only from MYTHIC_BIOME). */
 export const COMMISSION_ODDS = [0.85, 0.14, 0.01];
 export const WORKSHOP_LOG_CAP = 12;
+
+// ---- Loose Scrap ----------------------------------------------------------
+/** Scrap picked up from the rock itself while digging, per depth, as a share of 10^(depth/10).
+ *  About a fifth of what salvage gives, so it changes pacing very little; it keeps numbers moving on screen. */
+export const LOOSE_SCRAP = 0.1;
